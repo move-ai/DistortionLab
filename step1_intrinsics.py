@@ -1,15 +1,22 @@
 import argparse
-import warnings
-import os
 import json
+import multiprocessing
+import os
+import re
+import warnings
+
 import cv2 as cv
 import numpy as np
-from tqdm import tqdm
-import multiprocessing
 from path import Path
-import re
-import matplotlib.pyplot as plt
-from numpy.linalg import lstsq
+from tqdm import tqdm
+
+from visualization import (
+    draw_coverage_image,
+    draw_distortion_field,
+    draw_residual_grid,
+    draw_residual_normality,
+    draw_undistortion_grid,
+)
 
 
 def validate_homography(corners, pattern_size, img_diagonal, threshold_ratio=0.00136):
@@ -32,7 +39,7 @@ def validate_homography(corners, pattern_size, img_diagonal, threshold_ratio=0.0
 
     # Create ideal object points (2D grid)
     objp = np.zeros((pattern_size[0] * pattern_size[1], 2), dtype=np.float32)
-    objp[:, :2] = np.mgrid[0:pattern_size[0], 0:pattern_size[1]].T.reshape(-1, 2)
+    objp[:, :2] = np.mgrid[0 : pattern_size[0], 0 : pattern_size[1]].T.reshape(-1, 2)
 
     img_pts = corners.reshape(-1, 2).astype(np.float32)
 
@@ -40,14 +47,16 @@ def validate_homography(corners, pattern_size, img_diagonal, threshold_ratio=0.0
     H, mask = cv.findHomography(objp, img_pts, cv.RANSAC, threshold)
 
     if H is None:
-        return False, 0.0, float('inf')
+        return False, 0.0, float("inf")
 
     inlier_ratio = np.sum(mask) / len(mask)
 
     # Calculate mean reprojection error for inliers
     projected = cv.perspectiveTransform(objp.reshape(-1, 1, 2), H).reshape(-1, 2)
     errors = np.linalg.norm(img_pts - projected, axis=1)
-    mean_error = np.mean(errors[mask.ravel() == 1]) if np.sum(mask) > 0 else float('inf')
+    mean_error = (
+        np.mean(errors[mask.ravel() == 1]) if np.sum(mask) > 0 else float("inf")
+    )
 
     return inlier_ratio > 0.95, inlier_ratio, mean_error
 
@@ -76,7 +85,7 @@ def validate_color_pattern(corners, gray, pattern_size):
 
             # Sample a small region around center
             if 2 <= cx < gray.shape[1] - 2 and 2 <= cy < gray.shape[0] - 2:
-                patch = gray[cy-2:cy+3, cx-2:cx+3]
+                patch = gray[cy - 2 : cy + 3, cx - 2 : cx + 3]
                 intensities.append(np.mean(patch))
                 expected_colors.append((i + j) % 2)
 
@@ -176,7 +185,7 @@ def validate_detection(corners, gray, pattern_size):
     Returns True if valid, False if likely a bad detection.
     """
     # Compute image diagonal for resolution-scaled thresholds
-    img_diagonal = np.sqrt(gray.shape[1]**2 + gray.shape[0]**2)
+    img_diagonal = np.sqrt(gray.shape[1] ** 2 + gray.shape[0] ** 2)
 
     # Check 1: Homography consistency (geometric check)
     h_valid, _, _ = validate_homography(corners, pattern_size, img_diagonal)
@@ -213,7 +222,9 @@ def detect_and_save_corners(frame, frame_path, pattern_size, save_debug_images=T
     # Fallback: gamma correction for dark images (gamma < 1 brightens)
     if not valid:
         gray_bright = apply_gamma(gray, 0.5)
-        valid, corners = cv.findChessboardCornersSB(gray_bright, pattern_size, None, flags=flags)
+        valid, corners = cv.findChessboardCornersSB(
+            gray_bright, pattern_size, None, flags=flags
+        )
 
     if valid:
         np.save(f"{frame_path}_corners.npy", corners)
@@ -230,7 +241,9 @@ def process_batch_parallel(batch, pattern_size, n_workers, save_debug_images=Tru
 
     def process_one(item):
         frame, frame_path = item
-        return detect_and_save_corners(frame, frame_path, pattern_size, save_debug_images)
+        return detect_and_save_corners(
+            frame, frame_path, pattern_size, save_debug_images
+        )
 
     with ThreadPoolExecutor(max_workers=n_workers) as executor:
         results = list(executor.map(process_one, batch))
@@ -256,7 +269,7 @@ def load_outliers(dir_calib_lens_output):
     """Load the list of outlier frame indices."""
     outliers_file = os.path.join(dir_calib_lens_output, "outliers.json")
     if os.path.exists(outliers_file):
-        with open(outliers_file, 'r') as f:
+        with open(outliers_file, "r") as f:
             return set(json.load(f))
     return set()
 
@@ -264,7 +277,7 @@ def load_outliers(dir_calib_lens_output):
 def save_outliers(dir_calib_lens_output, outliers):
     """Save the list of outlier frame indices."""
     outliers_file = os.path.join(dir_calib_lens_output, "outliers.json")
-    with open(outliers_file, 'w') as f:
+    with open(outliers_file, "w") as f:
         json.dump(sorted(list(outliers)), f, indent=2)
 
 
@@ -272,7 +285,7 @@ def load_failed_frames(dir_calib_lens_output_data):
     """Load the list of frame indices where detection failed."""
     failed_file = os.path.join(dir_calib_lens_output_data, "failed_frames.json")
     if os.path.exists(failed_file):
-        with open(failed_file, 'r') as f:
+        with open(failed_file, "r") as f:
             return set(json.load(f))
     return set()
 
@@ -280,7 +293,7 @@ def load_failed_frames(dir_calib_lens_output_data):
 def save_failed_frames(dir_calib_lens_output_data, failed_frames):
     """Save the list of frame indices where detection failed."""
     failed_file = os.path.join(dir_calib_lens_output_data, "failed_frames.json")
-    with open(failed_file, 'w') as f:
+    with open(failed_file, "w") as f:
         json.dump(sorted(list(failed_frames)), f, indent=2)
 
 
@@ -297,7 +310,9 @@ def compute_additional_frame_indices(existing_indices, total_frames, num_additio
 
     # Greedy selection: pick frames that maximize minimum distance to existing/selected
     selected = []
-    existing_arr = np.array(sorted(existing_indices)) if existing_indices else np.array([])
+    existing_arr = (
+        np.array(sorted(existing_indices)) if existing_indices else np.array([])
+    )
 
     for _ in range(num_additional):
         best_candidate = None
@@ -308,12 +323,22 @@ def compute_additional_frame_indices(existing_indices, total_frames, num_additio
             break
 
         # Combine existing and already selected indices
-        reference_arr = np.concatenate([existing_arr, np.array(selected)]) if selected else existing_arr
+        reference_arr = (
+            np.concatenate([existing_arr, np.array(selected)])
+            if selected
+            else existing_arr
+        )
 
         if len(reference_arr) == 0:
             # No reference points, use uniform spacing
-            uniform_indices = np.linspace(0, total_frames - 1, num_additional, dtype=int)
-            return sorted([int(i) for i in uniform_indices if i in all_candidates][:num_additional])
+            uniform_indices = np.linspace(
+                0, total_frames - 1, num_additional, dtype=int
+            )
+            return sorted(
+                [int(i) for i in uniform_indices if i in all_candidates][
+                    :num_additional
+                ]
+            )
 
         # Find candidate with maximum minimum distance to reference points
         for c in candidates:
@@ -345,6 +370,15 @@ def get_video_paths(path_dir_input):
     return sorted(video_paths)
 
 
+def load_video_frame(video_path, frame_idx):
+    """Load a single frame from a video."""
+    cap = cv.VideoCapture(video_path)
+    cap.set(cv.CAP_PROP_POS_FRAMES, int(frame_idx))
+    ret, frame = cap.read()
+    cap.release()
+    return frame if ret else None
+
+
 def get_calib_obj(args):
     """Generate object points for the calibration pattern."""
     pattern_size = tuple(args.pattern_size)
@@ -362,9 +396,15 @@ def calibrate(pts_obj, pts_img, vid_width, vid_height, no_distortion=False):
     """
     if no_distortion:
         # Fix all distortion coefficients to zero
-        flags = (cv.CALIB_FIX_K1 | cv.CALIB_FIX_K2 | cv.CALIB_FIX_K3 |
-                 cv.CALIB_FIX_K4 | cv.CALIB_FIX_K5 | cv.CALIB_FIX_K6 |
-                 cv.CALIB_ZERO_TANGENT_DIST)
+        flags = (
+            cv.CALIB_FIX_K1
+            | cv.CALIB_FIX_K2
+            | cv.CALIB_FIX_K3
+            | cv.CALIB_FIX_K4
+            | cv.CALIB_FIX_K5
+            | cv.CALIB_FIX_K6
+            | cv.CALIB_ZERO_TANGENT_DIST
+        )
         ret, mtx, dist, rvecs, tvecs = cv.calibrateCamera(
             pts_obj, pts_img, (vid_width, vid_height), None, None, flags=flags
         )
@@ -462,7 +502,12 @@ def calculate_pose_diversity(rvecs, tvecs):
     position_diversity = np.mean(np.std(tvecs_arr, axis=0))
 
     # Combined score (normalized to roughly 0-1 range)
-    score = (angle_diversity + direction_spread + distance_diversity + position_diversity / 100) / 4
+    score = (
+        angle_diversity
+        + direction_spread
+        + distance_diversity
+        + position_diversity / 100
+    ) / 4
     return min(score, 1.0)
 
 
@@ -473,14 +518,28 @@ def estimate_poses_for_selection(pts_obj, pts_img, vid_width, vid_height):
     """
     # Quick calibration to get approximate camera matrix
     ret, mtx, dist, rvecs, tvecs = cv.calibrateCamera(
-        pts_obj, pts_img, (vid_width, vid_height), None, None,
-        flags=cv.CALIB_FIX_K1 | cv.CALIB_FIX_K2 | cv.CALIB_FIX_K3 | cv.CALIB_ZERO_TANGENT_DIST
+        pts_obj,
+        pts_img,
+        (vid_width, vid_height),
+        None,
+        None,
+        flags=cv.CALIB_FIX_K1
+        | cv.CALIB_FIX_K2
+        | cv.CALIB_FIX_K3
+        | cv.CALIB_ZERO_TANGENT_DIST,
     )
     return rvecs, tvecs
 
 
-def select_optimal_subset(pts_obj, pts_img, frame_indices, vid_width, vid_height,
-                          num_selected, no_distortion=False):
+def select_optimal_subset(
+    pts_obj,
+    pts_img,
+    frame_indices,
+    vid_width,
+    vid_height,
+    num_selected,
+    no_distortion=False,
+):
     """
     Select an optimal subset of images for calibration.
 
@@ -506,7 +565,7 @@ def select_optimal_subset(pts_obj, pts_img, frame_indices, vid_width, vid_height
     # Start with the image that has corners closest to image center (good anchor)
     center = np.array([vid_width / 2, vid_height / 2])
     best_start = None
-    best_dist = float('inf')
+    best_dist = float("inf")
     for i in remaining_indices:
         corners = pts_img[i].reshape(-1, 2)
         mean_corner = corners.mean(axis=0)
@@ -520,7 +579,7 @@ def select_optimal_subset(pts_obj, pts_img, frame_indices, vid_width, vid_height
     # Greedy selection based on mode
     while len(selected_indices) < num_selected and remaining_indices:
         best_candidate = None
-        best_score = -float('inf')
+        best_score = -float("inf")
 
         # Current subset data
         current_pts_img = [pts_img[i] for i in selected_indices]
@@ -533,7 +592,9 @@ def select_optimal_subset(pts_obj, pts_img, frame_indices, vid_width, vid_height
             test_rvecs = current_rvecs + [rvecs[candidate]]
             test_tvecs = current_tvecs + [tvecs[candidate]]
 
-            coverage_score, _ = calculate_coverage_score(test_pts_img, vid_width, vid_height)
+            coverage_score, _ = calculate_coverage_score(
+                test_pts_img, vid_width, vid_height
+            )
             pose_score = calculate_pose_diversity(test_rvecs, test_tvecs)
 
             if no_distortion:
@@ -557,12 +618,16 @@ def select_optimal_subset(pts_obj, pts_img, frame_indices, vid_width, vid_height
     selected_frame_indices = [frame_indices[i] for i in selected_indices]
 
     # Report final scores
-    final_coverage, grid = calculate_coverage_score(selected_pts_img, vid_width, vid_height)
+    final_coverage, grid = calculate_coverage_score(
+        selected_pts_img, vid_width, vid_height
+    )
     final_rvecs = [rvecs[i] for i in selected_indices]
     final_tvecs = [tvecs[i] for i in selected_indices]
     final_pose = calculate_pose_diversity(final_rvecs, final_tvecs)
 
-    print(f"  Selection complete: coverage={final_coverage:.3f}, pose_diversity={final_pose:.3f}")
+    print(
+        f"  Selection complete: coverage={final_coverage:.3f}, pose_diversity={final_pose:.3f}"
+    )
     print(f"  Grid coverage: {np.sum(grid > 0)}/64 cells filled")
 
     return selected_pts_obj, selected_pts_img, selected_frame_indices
@@ -575,15 +640,22 @@ def save_selected_images(dir_output, frame_indices, coverage_score, pose_score):
         "selected_frames": sorted(frame_indices),
         "num_selected": len(frame_indices),
         "coverage_score": float(coverage_score),
-        "pose_diversity_score": float(pose_score)
+        "pose_diversity_score": float(pose_score),
     }
-    with open(selection_file, 'w') as f:
+    with open(selection_file, "w") as f:
         json.dump(data, f, indent=2)
     print(f"  Saved selection to {selection_file}")
 
 
-def get_calib_data(args, video_path, dir_calib_lens_output_data, dir_calib_lens_output,
-                   save_debug_images=True, no_distortion=False, num_selected=50):
+def get_calib_data(
+    args,
+    video_path,
+    dir_calib_lens_output_data,
+    dir_calib_lens_output,
+    save_debug_images=True,
+    no_distortion=False,
+    num_selected=50,
+):
     """Extract calibration data from video or from .npy files."""
     objp = get_calib_obj(args)
 
@@ -593,7 +665,9 @@ def get_calib_data(args, video_path, dir_calib_lens_output_data, dir_calib_lens_
     total_frames = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
 
     if vid_width != 7680 or vid_height != 4320:
-        msg = f"\n8K videos expected as input. Received {vid_width}x{vid_height} instead."
+        msg = (
+            f"\n8K videos expected as input. Received {vid_width}x{vid_height} instead."
+        )
         warnings.warn(msg, UserWarning)
 
     # Load existing corners, outliers, and failed frames
@@ -604,12 +678,17 @@ def get_calib_data(args, video_path, dir_calib_lens_output_data, dir_calib_lens_
     # Filter out outliers from existing data
     if outliers:
         filtered_data = [
-            (po, pi, fi) for po, pi, fi in zip(pts_obj, pts_img, frame_indices)
+            (po, pi, fi)
+            for po, pi, fi in zip(pts_obj, pts_img, frame_indices)
             if fi not in outliers
         ]
         if filtered_data:
             pts_obj, pts_img, frame_indices = zip(*filtered_data)
-            pts_obj, pts_img, frame_indices = list(pts_obj), list(pts_img), list(frame_indices)
+            pts_obj, pts_img, frame_indices = (
+                list(pts_obj),
+                list(pts_img),
+                list(frame_indices),
+            )
         else:
             pts_obj, pts_img, frame_indices = [], [], []
 
@@ -618,7 +697,9 @@ def get_calib_data(args, video_path, dir_calib_lens_output_data, dir_calib_lens_
 
     # Total attempted = successful + outliers + failed
     total_attempted = len(frame_indices) + len(outliers) + len(failed_frames)
-    print(f"Found {existing_count} existing valid detections, {len(outliers)} outliers, {len(failed_frames)} failed")
+    print(
+        f"Found {existing_count} existing valid detections, {len(outliers)} outliers, {len(failed_frames)} failed"
+    )
 
     # Determine if we need more frames (only if we haven't attempted enough)
     if total_attempted < desired_frames:
@@ -646,22 +727,30 @@ def get_calib_data(args, video_path, dir_calib_lens_output_data, dir_calib_lens_
                 cap.set(cv.CAP_PROP_POS_FRAMES, frame_idx)
                 ret, frame = cap.read()
                 if ret:
-                    path_data = os.path.join(dir_calib_lens_output_data, f"{frame_idx:04d}")
+                    path_data = os.path.join(
+                        dir_calib_lens_output_data, f"{frame_idx:04d}"
+                    )
                     batch.append((frame, path_data))
 
                 # Process batch when full
                 if len(batch) >= batch_size:
-                    num_detected += process_batch_parallel(batch, args.pattern_size, n_workers, save_debug_images)
+                    num_detected += process_batch_parallel(
+                        batch, args.pattern_size, n_workers, save_debug_images
+                    )
                     batch = []
 
             # Process remaining frames
             if batch:
-                num_detected += process_batch_parallel(batch, args.pattern_size, n_workers, save_debug_images)
+                num_detected += process_batch_parallel(
+                    batch, args.pattern_size, n_workers, save_debug_images
+                )
 
             print(f"Detected corners in {num_detected}/{len(frames_to_process)} frames")
 
             # Load the newly detected corners (to get their frame indices)
-            new_pts_obj_loaded, new_pts_img_loaded, new_frame_indices = load_corners(dir_calib_lens_output_data, objp)
+            new_pts_obj_loaded, new_pts_img_loaded, new_frame_indices = load_corners(
+                dir_calib_lens_output_data, objp
+            )
 
             # Track which frames failed detection
             newly_detected_set = set(new_frame_indices)
@@ -672,7 +761,9 @@ def get_calib_data(args, video_path, dir_calib_lens_output_data, dir_calib_lens_
 
             # Merge: keep existing + add only the new ones
             existing_set = set(frame_indices)
-            for po, pi, fi in zip(new_pts_obj_loaded, new_pts_img_loaded, new_frame_indices):
+            for po, pi, fi in zip(
+                new_pts_obj_loaded, new_pts_img_loaded, new_frame_indices
+            ):
                 if fi not in existing_set and fi not in outliers:
                     pts_obj.append(po)
                     pts_img.append(pi)
@@ -680,12 +771,16 @@ def get_calib_data(args, video_path, dir_calib_lens_output_data, dir_calib_lens_
 
             print(f"Total valid detections after processing: {len(pts_obj)}")
     else:
-        print(f"Already attempted {total_attempted} frames, no additional frames needed")
+        print(
+            f"Already attempted {total_attempted} frames, no additional frames needed"
+        )
 
     cap.release()
 
     if len(pts_obj) < 25:
-        raise ValueError(f"Only {len(pts_obj)} valid detections found. Need at least 25 for calibration.")
+        raise ValueError(
+            f"Only {len(pts_obj)} valid detections found. Need at least 25 for calibration."
+        )
 
     # Validation phase: check geometric consistency of detected corners
     # Only run homography validation in no_distortion mode - with lens distortion,
@@ -698,26 +793,40 @@ def get_calib_data(args, video_path, dir_calib_lens_output_data, dir_calib_lens_
         validated_pts_obj, validated_pts_img, validated_frame_indices = [], [], []
         validation_rejected = 0
         for po, pi, fi in zip(pts_obj, pts_img, frame_indices):
-            h_valid, inlier_ratio, reproj_err = validate_homography(pi, pattern_size, img_diagonal)
+            h_valid, inlier_ratio, reproj_err = validate_homography(
+                pi, pattern_size, img_diagonal
+            )
             if not h_valid:
                 outliers.add(fi)
                 validation_rejected += 1
-                print(f"  Rejected frame {fi}: homography check failed (inlier_ratio={inlier_ratio:.2f}, error={reproj_err:.2f}px)")
+                print(
+                    f"  Rejected frame {fi}: homography check failed (inlier_ratio={inlier_ratio:.2f}, error={reproj_err:.2f}px)"
+                )
             else:
                 validated_pts_obj.append(po)
                 validated_pts_img.append(pi)
                 validated_frame_indices.append(fi)
         if validation_rejected > 0:
             save_outliers(dir_calib_lens_output, outliers)
-            pts_obj, pts_img, frame_indices = validated_pts_obj, validated_pts_img, validated_frame_indices
-            print(f"  {len(pts_obj)} images passed validation, {validation_rejected} rejected")
+            pts_obj, pts_img, frame_indices = (
+                validated_pts_obj,
+                validated_pts_img,
+                validated_frame_indices,
+            )
+            print(
+                f"  {len(pts_obj)} images passed validation, {validation_rejected} rejected"
+            )
         else:
             print(f"  All {len(pts_obj)} images passed validation")
 
         if len(pts_obj) < 25:
-            raise ValueError(f"Only {len(pts_obj)} valid detections after validation. Need at least 25 for calibration.")
+            raise ValueError(
+                f"Only {len(pts_obj)} valid detections after validation. Need at least 25 for calibration."
+            )
     else:
-        print(f"Skipping homography validation (lens distortion mode - will use reprojection error filtering instead)")
+        print(
+            f"Skipping homography validation (lens distortion mode - will use reprojection error filtering instead)"
+        )
 
     # Collinearity check for no-distortion mode
     # In no-distortion mode, straight lines in the world should project to straight lines in the image
@@ -729,17 +838,25 @@ def get_calib_data(args, video_path, dir_calib_lens_output_data, dir_calib_lens_
         rejected_count = 0
         total_count = len(pts_obj)
         for po, pi, fi in zip(pts_obj, pts_img, frame_indices):
-            is_collinear, max_dev = validate_collinearity(pi, pattern_size, img_diagonal)
+            is_collinear, max_dev = validate_collinearity(
+                pi, pattern_size, img_diagonal
+            )
             if not is_collinear:
                 outliers.add(fi)
                 rejected_count += 1
-                print(f"  Rejected frame {fi}: corners not collinear (max_deviation={max_dev:.2f}px)")
+                print(
+                    f"  Rejected frame {fi}: corners not collinear (max_deviation={max_dev:.2f}px)"
+                )
             else:
                 collinear_pts_obj.append(po)
                 collinear_pts_img.append(pi)
                 collinear_frame_indices.append(fi)
         save_outliers(dir_calib_lens_output, outliers)
-        pts_obj, pts_img, frame_indices = collinear_pts_obj, collinear_pts_img, collinear_frame_indices
+        pts_obj, pts_img, frame_indices = (
+            collinear_pts_obj,
+            collinear_pts_img,
+            collinear_frame_indices,
+        )
         print(f"  {len(pts_obj)} images passed collinearity check")
 
         # Warn if many images failed collinearity - suggests lens distortion
@@ -749,15 +866,19 @@ def get_calib_data(args, video_path, dir_calib_lens_output_data, dir_calib_lens_
                 f"\n*** WARNING: {rejection_ratio*100:.0f}% of images failed collinearity check. ***\n"
                 f"This suggests significant lens distortion is present.\n"
                 f"Consider running WITHOUT --no_distortion to estimate distortion parameters.\n",
-                UserWarning
+                UserWarning,
             )
 
         if len(pts_obj) < 25:
-            raise ValueError(f"Only {len(pts_obj)} valid detections after collinearity check. Need at least 25.")
+            raise ValueError(
+                f"Only {len(pts_obj)} valid detections after collinearity check. Need at least 25."
+            )
 
     # Initial calibration with all data (for outlier detection)
     print(f"Initial calibration with {len(pts_obj)} images...")
-    mtx, dist, rvecs, tvecs = calibrate(pts_obj, pts_img, vid_width, vid_height, no_distortion)
+    mtx, dist, rvecs, tvecs = calibrate(
+        pts_obj, pts_img, vid_width, vid_height, no_distortion
+    )
 
     # Calculate reprojection errors
     errors = calculate_reprojection_errors(pts_obj, pts_img, mtx, dist, rvecs, tvecs)
@@ -771,7 +892,9 @@ def get_calib_data(args, video_path, dir_calib_lens_output_data, dir_calib_lens_
     median_err = np.median(errors)
     mad = np.median(np.abs(errors - median_err))
     threshold = max(median_err + 3 * mad, min_threshold)
-    print(f"Outlier threshold: {threshold:.2f}px (median={median_err:.2f}, MAD={mad:.2f}, min_floor={min_threshold:.2f}px)")
+    print(
+        f"Outlier threshold: {threshold:.2f}px (median={median_err:.2f}, MAD={mad:.2f}, min_floor={min_threshold:.2f}px)"
+    )
 
     # Mark high-error detections as outliers
     refined_pts_obj, refined_pts_img, refined_frame_indices = [], [], []
@@ -786,29 +909,48 @@ def get_calib_data(args, video_path, dir_calib_lens_output_data, dir_calib_lens_
     save_outliers(dir_calib_lens_output, outliers)
 
     if len(refined_pts_obj) < 25:
-        raise ValueError(f"Only {len(refined_pts_obj)} valid detections after outlier removal. Need at least 25.")
+        raise ValueError(
+            f"Only {len(refined_pts_obj)} valid detections after outlier removal. Need at least 25."
+        )
 
     # Image selection: select optimal subset for final calibration
     print(f"\nImage selection phase ({len(refined_pts_obj)} candidates)...")
-    mode_str = "no-distortion (prioritizing pose diversity)" if no_distortion else "distortion (prioritizing coverage)"
+    mode_str = (
+        "no-distortion (prioritizing pose diversity)"
+        if no_distortion
+        else "distortion (prioritizing coverage)"
+    )
     print(f"  Mode: {mode_str}")
 
     selected_pts_obj, selected_pts_img, selected_frame_indices = select_optimal_subset(
-        refined_pts_obj, refined_pts_img, refined_frame_indices,
-        vid_width, vid_height, num_selected, no_distortion
+        refined_pts_obj,
+        refined_pts_img,
+        refined_frame_indices,
+        vid_width,
+        vid_height,
+        num_selected,
+        no_distortion,
     )
 
     # Final calibration with selected data
     print(f"\nFinal calibration with {len(selected_pts_obj)} selected images...")
-    mtx, dist, rvecs, tvecs = calibrate(selected_pts_obj, selected_pts_img, vid_width, vid_height, no_distortion)
+    mtx, dist, rvecs, tvecs = calibrate(
+        selected_pts_obj, selected_pts_img, vid_width, vid_height, no_distortion
+    )
 
     # Calculate final metrics
-    final_coverage, _ = calculate_coverage_score(selected_pts_img, vid_width, vid_height)
+    final_coverage, _ = calculate_coverage_score(
+        selected_pts_img, vid_width, vid_height
+    )
     final_pose = calculate_pose_diversity(rvecs, tvecs)
-    final_errors = calculate_reprojection_errors(selected_pts_obj, selected_pts_img, mtx, dist, rvecs, tvecs)
+    final_errors = calculate_reprojection_errors(
+        selected_pts_obj, selected_pts_img, mtx, dist, rvecs, tvecs
+    )
 
     # Save selected images list
-    save_selected_images(dir_calib_lens_output, selected_frame_indices, final_coverage, final_pose)
+    save_selected_images(
+        dir_calib_lens_output, selected_frame_indices, final_coverage, final_pose
+    )
 
     # Save calibration metrics
     metrics = {
@@ -820,79 +962,29 @@ def get_calib_data(args, video_path, dir_calib_lens_output_data, dir_calib_lens_
             "median": float(np.median(final_errors)),
             "std": float(np.std(final_errors)),
             "max": float(np.max(final_errors)),
-            "min": float(np.min(final_errors))
+            "min": float(np.min(final_errors)),
         },
-        "no_distortion_mode": no_distortion
+        "no_distortion_mode": no_distortion,
     }
     metrics_file = os.path.join(dir_calib_lens_output, "calibration_metrics.json")
-    with open(metrics_file, 'w') as f:
+    with open(metrics_file, "w") as f:
         json.dump(metrics, f, indent=2)
-    print(f"  Reprojection error: mean={metrics['reprojection_error']['mean']:.3f}px, "
-          f"max={metrics['reprojection_error']['max']:.3f}px")
+    print(
+        f"  Reprojection error: mean={metrics['reprojection_error']['mean']:.3f}px, "
+        f"max={metrics['reprojection_error']['max']:.3f}px"
+    )
 
-    return selected_pts_obj, selected_pts_img, vid_width, vid_height, mtx, dist
-
-
-def draw_coverage_image(dir_calib_lens_output, pts_img, vid_width, vid_height, grid_size=8):
-    """Draw and save an image showing the coverage of the detected corners.
-
-    Shows an 8x8 grid with cells colored by coverage:
-    - Red = no coverage
-    - Green = has coverage (brighter = more points)
-    """
-    # Use the same coverage calculation as calculate_coverage_score
-    _, grid = calculate_coverage_score(pts_img, vid_width, vid_height, grid_size)
-
-    cell_width = vid_width / grid_size
-    cell_height = vid_height / grid_size
-
-    # Create the image
-    im = np.zeros((vid_height, vid_width, 3), dtype=np.uint8)
-
-    # Draw grid cells with color based on coverage
-    max_count = grid.max() if grid.max() > 0 else 1
-
-    for gy in range(grid_size):
-        for gx in range(grid_size):
-            x1 = int(gx * cell_width)
-            y1 = int(gy * cell_height)
-            x2 = int((gx + 1) * cell_width)
-            y2 = int((gy + 1) * cell_height)
-
-            count = grid[gy, gx]
-            if count == 0:
-                # No coverage - red
-                color = (40, 40, 180)  # BGR - dark red
-            else:
-                # Has coverage - green, intensity based on density
-                intensity = int(60 + 140 * (count / max_count))  # Range 60-200
-                color = (40, intensity, 40)  # BGR - green
-
-            cv.rectangle(im, (x1, y1), (x2, y2), color, -1)  # Filled rectangle
-
-    # Draw grid lines
-    for i in range(grid_size + 1):
-        x = int(i * cell_width)
-        cv.line(im, (x, 0), (x, vid_height), (100, 100, 100), 1)
-        y = int(i * cell_height)
-        cv.line(im, (0, y), (vid_width, y), (100, 100, 100), 1)
-
-    # Add coverage stats text
-    filled_cells = np.sum(grid > 0)
-    total_cells = grid_size * grid_size
-    text = f"Coverage: {filled_cells}/{total_cells} cells ({100*filled_cells/total_cells:.0f}%)"
-    cv.putText(im, text, (20, 50), cv.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 3)
-
-    # Draw white rectangle around the image margin
-    cv.rectangle(im, (0, 0), (vid_width - 1, vid_height - 1), (255, 255, 255), 2)
-
-    # Draw corner points on top (bright green dots)
-    for corners in pts_img:
-        for corner in corners:
-            x, y = int(corner[0][0]), int(corner[0][1])
-            cv.circle(im, (x, y), 4, (0, 255, 0), -1)
-
-    cv.imwrite(str(Path(dir_calib_lens_output) / "coverage.png"), im)
+    return (
+        selected_pts_obj,
+        selected_pts_img,
+        selected_frame_indices,
+        vid_width,
+        vid_height,
+        mtx,
+        dist,
+        rvecs,
+        tvecs,
+    )
 
 
 def save_calibration_results(filename, cam_calib_final):
@@ -916,7 +1008,7 @@ def generate_all_cams_py(output_dir, calibration_results):
         return
 
     # Sort by camID for consistent ordering
-    calibration_results = sorted(calibration_results, key=lambda x: x['camID'])
+    calibration_results = sorted(calibration_results, key=lambda x: x["camID"])
 
     lines = []
     lines.append("from dataclasses import dataclass")
@@ -938,11 +1030,11 @@ def generate_all_cams_py(output_dir, calibration_results):
 
     cam_ids = []
     for result in calibration_results:
-        cam_id = result['camID']
+        cam_id = result["camID"]
         cam_ids.append(cam_id)
 
         # Format distortion coefficients
-        dist_coeffs = result['distortion_coeffs']
+        dist_coeffs = result["distortion_coeffs"]
         dist_str = "[" + ", ".join(f"{c}" for c in dist_coeffs) + "]"
 
         lines.append(f"{cam_id} = CameraSettings(")
@@ -966,13 +1058,21 @@ def generate_all_cams_py(output_dir, calibration_results):
 
     # Write file
     output_path = os.path.join(output_dir, "all_cams.py")
-    with open(output_path, 'w') as f:
+    with open(output_path, "w") as f:
         f.write("\n".join(lines))
     print(f"Saved all camera settings to {output_path}")
 
 
 def save_lens_calib(
-    args, dir_calib_lens_output, camID, pts_obj, pts_img, vid_width, vid_height, camera_matrix, dist_coeffs
+    args,
+    dir_calib_lens_output,
+    camID,
+    pts_obj,
+    pts_img,
+    vid_width,
+    vid_height,
+    camera_matrix,
+    dist_coeffs,
 ):
     """Perform camera calibration and save the results."""
     cam_calib_final = {
@@ -1003,77 +1103,6 @@ def extract_cam_id(f_name, allow_non_cam_videos=False):
     return camID
 
 
-def visualizeDistortion(K, D, h, w, camID, output_path, contour_levels=10, nstep=20):
-    """Generate and save a distortion plot for the camera."""
-    # Extract camera parameters
-    fx, fy = K[0, 0], K[1, 1]
-    cx, cy = K[0, 2], K[1, 2]
-
-    # Pad distortion coefficients to 14 elements
-    D = D.ravel()
-    d = np.zeros(14)
-    d[:D.size] = D
-    D = d
-    k1, k2, p1, p2, k3 = D[0], D[1], D[2], D[3], D[4]
-
-    # Create grid of pixel coordinates
-    u, v = np.meshgrid(
-        np.arange(0, w, nstep),
-        np.arange(0, h, nstep)
-    )
-
-    # Convert to homogeneous coordinates and project to normalized coords
-    b = np.array([u.ravel(), v.ravel(), np.ones(u.size)])
-    xyz = lstsq(K, b, rcond=None)[0]
-
-    xp = xyz[0, :] / xyz[2, :]
-    yp = xyz[1, :] / xyz[2, :]
-    r2 = xp**2 + yp**2
-    r4 = r2**2
-    r6 = r2**3
-
-    # Apply distortion model
-    coef = (1 + k1*r2 + k2*r4 + k3*r6) / (1 + D[5]*r2 + D[6]*r4 + D[7]*r6)
-    xpp = xp*coef + 2*p1*(xp*yp) + p2*(r2 + 2*xp**2) + D[8]*r2 + D[9]*r4
-    ypp = yp*coef + p1*(r2 + 2*yp**2) + 2*p2*(xp*yp) + D[10]*r2 + D[11]*r4
-
-    # Convert back to pixel coordinates
-    u2 = fx*xpp + cx
-    v2 = fy*ypp + cy
-
-    # Calculate displacement
-    du = u2.ravel() - u.ravel()
-    dv = v2.ravel() - v.ravel()
-    dr = np.hypot(du, dv).reshape(u.shape)
-
-    # Create plot
-    fig, ax = plt.subplots(figsize=(10, 8))
-
-    # Quiver plot showing displacement vectors
-    ax.quiver(u.ravel(), v.ravel(), du, -dv, color="dodgerblue", alpha=0.7)
-
-    # Mark image center and principal point
-    ax.plot(w/2, h/2, "x", markersize=10, label="Image center")
-    ax.plot(cx, cy, "^", markersize=10, label=f"Principal point ({cx:.1f}, {cy:.1f})")
-
-    # Contour plot showing magnitude of distortion
-    CS = ax.contour(u, v, dr, colors="black", levels=contour_levels)
-    ax.clabel(CS, inline=1, fontsize=8, fmt='%.0f px')
-
-    ax.set_aspect('equal', 'box')
-    ax.set_title(f"{camID} Distortion Model\nk1={k1:.4f}, k2={k2:.4f}, k3={k3:.4f}, p1={p1:.4f}, p2={p2:.4f}")
-    ax.set_xlabel("x (pixels)")
-    ax.set_ylabel("y (pixels)")
-    ax.set_ylim(max(v.ravel()), 0)  # Flip y-axis
-    ax.legend(loc='upper right')
-
-    # Save
-    plt.tight_layout()
-    out_img = os.path.join(output_path, "distortion_plot.png")
-    plt.savefig(out_img, dpi=150)
-    plt.close(fig)
-
-
 def main():
     script_path = Path(__file__).parent
     os.chdir(script_path)
@@ -1094,7 +1123,7 @@ def main():
         type=int,
         default=[5, 8],
         help="Number of squares on the chessboard [cols rows] (default: 5 8). "
-             "Internally converted to inner corners (e.g. 5x8 squares -> 4x7 inner corners).",
+        "Internally converted to inner corners (e.g. 5x8 squares -> 4x7 inner corners).",
     )
     parser.add_argument(
         "--desired_frames", type=int, default=200, help="Number of frames to use"
@@ -1108,7 +1137,7 @@ def main():
         "--no_distortion",
         action="store_true",
         help="Assume zero lens distortion (fix all distortion coefficients to 0). "
-             "Prioritizes pose diversity over edge coverage for image selection.",
+        "Prioritizes pose diversity over edge coverage for image selection.",
     )
     parser.add_argument(
         "--num_selected",
@@ -1117,12 +1146,19 @@ def main():
         help="Number of images to select for final calibration (default: 50)",
     )
     parser.add_argument(
+        "--visualizations",
+        action="store_true",
+        help="Generate diagnostic visualization images in the visualizations/ folder.",
+    )
+    parser.add_argument(
         "--allow_non_cam_videos",
         action="store_true",
         help="Allow processing videos that do not start with 'cam', using the video name as camID.",
     )
     args = parser.parse_args()
-    args.path_dir_output = default_dir_output  # Directory to save the lens calibration results.
+    args.path_dir_output = (
+        default_dir_output  # Directory to save the lens calibration results.
+    )
 
     # Convert board shape (squares) to pattern size (inner corners)
     # e.g., 8x5 squares -> 7x4 inner corners
@@ -1130,7 +1166,9 @@ def main():
         print("Error: --board_shape must be at least 2x2 squares")
         exit()
     args.pattern_size = [args.board_shape[1] - 1, args.board_shape[0] - 1]
-    print(f"Board shape: {args.board_shape[0]}x{args.board_shape[1]} squares -> {args.pattern_size[0]}x{args.pattern_size[1]} inner corners")
+    print(
+        f"Board shape: {args.board_shape[0]}x{args.board_shape[1]} squares -> {args.pattern_size[0]}x{args.pattern_size[1]} inner corners"
+    )
 
     if args.desired_frames < 25:
         print("Error: --desired_frames must be at least 25 for intrinsic calibration")
@@ -1139,7 +1177,9 @@ def main():
         print("Error: --num_selected must be at least 25 for intrinsic calibration")
         exit()
     if args.num_selected > args.desired_frames:
-        print(f"Error: --num_selected ({args.num_selected}) cannot be larger than --desired_frames ({args.desired_frames})")
+        print(
+            f"Error: --num_selected ({args.num_selected}) cannot be larger than --desired_frames ({args.desired_frames})"
+        )
         exit()
 
     video_paths = get_video_paths(args.path_dir_input)
@@ -1168,43 +1208,57 @@ def main():
         if os.path.exists(calibration_file):
             # Check if user wants more frames than we've already attempted
             objp = get_calib_obj(args)
-            existing_pts_obj, _, existing_frame_indices = load_corners(dir_calib_lens_output_data, objp)
+            existing_pts_obj, _, existing_frame_indices = load_corners(
+                dir_calib_lens_output_data, objp
+            )
             existing_outliers = load_outliers(dir_calib_lens_output)
             existing_failed = load_failed_frames(dir_calib_lens_output_data)
             # Total attempted = successful detections + outliers + failed
             total_attempted = len(existing_frame_indices) + len(existing_failed)
-            valid_count = len([fi for fi in existing_frame_indices if fi not in existing_outliers])
+            valid_count = len(
+                [fi for fi in existing_frame_indices if fi not in existing_outliers]
+            )
 
             if total_attempted >= args.desired_frames:
-                print(f"========== Skipping {video_name}, camID:{camID} (attempted {total_attempted} frames, {valid_count} valid) ==========")
+                print(
+                    f"========== Skipping {video_name}, camID:{camID} (attempted {total_attempted} frames, {valid_count} valid) =========="
+                )
                 # Load existing calibration data for all_cams.py
                 fs = cv.FileStorage(calibration_file, cv.FILE_STORAGE_READ)
                 K = fs.getNode("K").mat()
                 img_size = fs.getNode("ImgSizeWH").mat().ravel()
                 dist = fs.getNode("DistCoeffs").mat().ravel()
                 fs.release()
-                all_calibration_results.append({
-                    'camID': camID,
-                    'resolution_x': int(img_size[0]),
-                    'resolution_y': int(img_size[1]),
-                    'focal_length_x': float(K[0, 0]),
-                    'focal_length_y': float(K[1, 1]),
-                    'principal_point_x': float(K[0, 2]),
-                    'principal_point_y': float(K[1, 2]),
-                    'distortion_coeffs': [float(c) for c in dist[:5]],
-                })
+                all_calibration_results.append(
+                    {
+                        "camID": camID,
+                        "resolution_x": int(img_size[0]),
+                        "resolution_y": int(img_size[1]),
+                        "focal_length_x": float(K[0, 0]),
+                        "focal_length_y": float(K[1, 1]),
+                        "principal_point_x": float(K[0, 2]),
+                        "principal_point_y": float(K[1, 2]),
+                        "distortion_coeffs": [float(c) for c in dist[:5]],
+                    }
+                )
                 continue
             else:
-                print(f"========== Re-processing {video_name}, camID:{camID} (attempted {total_attempted}, want {args.desired_frames}) ==========")
+                print(
+                    f"========== Re-processing {video_name}, camID:{camID} (attempted {total_attempted}, want {args.desired_frames}) =========="
+                )
         else:
             print(f"========== Processing {video_name}, camID:{camID} ==========")
             # Clear stale calibration outputs when re-doing calibration
             # Corner data (.npy) and failed_frames.json are kept (detection is independent)
             # But outliers and calibration outputs should be fresh
+            visualizations_dir = os.path.join(dir_calib_lens_output, "visualizations")
             stale_files = [
                 os.path.join(dir_calib_lens_output, "outliers.json"),
-                os.path.join(dir_calib_lens_output, "distortion_plot.png"),
-                os.path.join(dir_calib_lens_output, "coverage.png"),
+                os.path.join(visualizations_dir, "coverage.png"),
+                os.path.join(visualizations_dir, "residual_grid.png"),
+                os.path.join(visualizations_dir, "residual_normality.png"),
+                os.path.join(visualizations_dir, "distortion_field.png"),
+                os.path.join(visualizations_dir, "undistortion_grid.png"),
                 os.path.join(dir_calib_lens_output, "calibration_metrics.json"),
                 os.path.join(dir_calib_lens_output, "selected_images.json"),
             ]
@@ -1215,36 +1269,97 @@ def main():
 
         os.makedirs(dir_calib_lens_output_data, exist_ok=True)
 
-        pts_obj, pts_img, vid_width, vid_height, camera_matrix, dist_coeffs = get_calib_data(
-            args, video_path, dir_calib_lens_output_data, dir_calib_lens_output,
+        (
+            pts_obj,
+            pts_img,
+            selected_frame_indices,
+            vid_width,
+            vid_height,
+            camera_matrix,
+            dist_coeffs,
+            rvecs,
+            tvecs,
+        ) = get_calib_data(
+            args,
+            video_path,
+            dir_calib_lens_output_data,
+            dir_calib_lens_output,
             save_debug_images=not args.no_debug_images,
             no_distortion=args.no_distortion,
-            num_selected=args.num_selected
+            num_selected=args.num_selected,
         )
 
         save_lens_calib(
-            args, dir_calib_lens_output, camID, pts_obj, pts_img, vid_width, vid_height, camera_matrix, dist_coeffs
+            args,
+            dir_calib_lens_output,
+            camID,
+            pts_obj,
+            pts_img,
+            vid_width,
+            vid_height,
+            camera_matrix,
+            dist_coeffs,
         )
 
-        draw_coverage_image(dir_calib_lens_output, pts_img, vid_width, vid_height)
+        if args.visualizations:
+            draw_coverage_image(dir_calib_lens_output, pts_img, vid_width, vid_height)
+            draw_residual_grid(
+                dir_calib_lens_output,
+                pts_obj,
+                pts_img,
+                camera_matrix,
+                dist_coeffs,
+                rvecs,
+                tvecs,
+                vid_width,
+                vid_height,
+            )
+            draw_residual_normality(
+                dir_calib_lens_output,
+                pts_obj,
+                pts_img,
+                camera_matrix,
+                dist_coeffs,
+                rvecs,
+                tvecs,
+            )
 
-        # Generate and save distortion plot (skip if no_distortion mode)
-        if not args.no_distortion:
-            visualizeDistortion(camera_matrix, dist_coeffs, vid_height, vid_width, camID, dir_calib_lens_output)
+            # Generate and save distortion visualizations (skip if no_distortion mode)
+            if not args.no_distortion:
+                draw_distortion_field(
+                    camera_matrix,
+                    dist_coeffs,
+                    vid_height,
+                    vid_width,
+                    camID,
+                    dir_calib_lens_output,
+                )
+                preview_frame = (
+                    load_video_frame(video_path, selected_frame_indices[0])
+                    if selected_frame_indices
+                    else None
+                )
+                draw_undistortion_grid(
+                    dir_calib_lens_output, preview_frame, camera_matrix, dist_coeffs
+                )
+            else:
+                print("  Skipping distortion visualizations (no_distortion mode)")
         else:
-            print("  Skipping distortion plot (no_distortion mode)")
+            print("  Skipping visualizations (use --visualizations to generate them)")
 
         # Collect calibration results for all_cams.py
-        all_calibration_results.append({
-            'camID': camID,
-            'resolution_x': vid_width,
-            'resolution_y': vid_height,
-            'focal_length_x': float(camera_matrix[0, 0]),
-            'focal_length_y': float(camera_matrix[1, 1]),
-            'principal_point_x': float(camera_matrix[0, 2]),
-            'principal_point_y': float(camera_matrix[1, 2]),
-            'distortion_coeffs': [float(c) for c in dist_coeffs.ravel()[:5]],
-        })
+        all_calibration_results.append(
+            {
+                "camID": camID,
+                "resolution_x": vid_width,
+                "resolution_y": vid_height,
+                "focal_length_x": float(camera_matrix[0, 0]),
+                "focal_length_y": float(camera_matrix[1, 1]),
+                "principal_point_x": float(camera_matrix[0, 2]),
+                "principal_point_y": float(camera_matrix[1, 2]),
+                "distortion_coeffs": [float(c) for c in dist_coeffs.ravel()[:5]],
+            }
+        )
 
     # Generate all_cams.py with all calibration results
     generate_all_cams_py(args.path_dir_output, all_calibration_results)
